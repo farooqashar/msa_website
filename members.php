@@ -5,6 +5,39 @@ if ($_SERVER['HTTP_HOST'] != "mitmsa.scripts.mit.edu:444") {
     exit;
 }
 
+// The member list (one Kerberos username per line) lives outside the web root
+// and outside this repo. Its path comes from the MSA_ACCESS_FILE environment
+// variable (for example `SetEnv MSA_ACCESS_FILE /path/to/msa_access.txt` in
+// .htaccess) or from MSA_ACCESS_FILE in a gitignored config.php next to this
+// file. See config.example.php and the README.
+if (is_readable(__DIR__ . '/config.php')) {
+    include __DIR__ . '/config.php';
+}
+
+// Returns the lowercased usernames, or null when the list isn't configured or
+// can't be read, so the page fails closed.
+function msa_load_access_list() {
+    $path = getenv('MSA_ACCESS_FILE');
+    if (($path === false || $path === '') && defined('MSA_ACCESS_FILE')) {
+        $path = MSA_ACCESS_FILE;
+    }
+    if ($path === false || $path === '' || !is_readable($path)) {
+        return null;
+    }
+    $lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if ($lines === false) {
+        return null;
+    }
+    $names = array();
+    foreach ($lines as $line) {
+        $name = strtolower(trim($line));
+        if ($name !== '') {
+            $names[] = $name;
+        }
+    }
+    return $names;
+}
+
 $auth = 0;
 if (@$_SERVER['SSL_CLIENT_S_DN_Email']) {
     $atpos = strpos($_SERVER['SSL_CLIENT_S_DN_Email'], "@");
@@ -12,13 +45,15 @@ if (@$_SERVER['SSL_CLIENT_S_DN_Email']) {
         die("Error while processing credentials!");
     }
     
-    $kerberos = strtolower(substr($_SERVER['SSL_CLIENT_S_DN_Email'], 0, $atpos));
-    $authlist = file_get_contents("msa_access.txt");
+    $kerberos = strtolower(trim(substr($_SERVER['SSL_CLIENT_S_DN_Email'], 0, $atpos)));
+    $authlist = msa_load_access_list();
     
-    if (strpos($authlist, "\n".$kerberos."\n") === false) {
-        $auth = 2; // Not authorized
-    } else {
+    if ($authlist === null) {
+        $auth = 4; // Member list not configured: deny everyone
+    } elseif ($kerberos !== '' && in_array($kerberos, $authlist, true)) {
         $auth = 1; // Authorized
+    } else {
+        $auth = 2; // Not authorized
     }
 } else {
     $auth = 3; // No certificates
@@ -112,6 +147,18 @@ if (@$_SERVER['SSL_CLIENT_S_DN_Email']) {
             </div>
         
         <?php } /* $auth = 3 */ ?>
+        
+        <?php if ($auth == 4) { ?>
+        
+            <div class="panel panel-default">
+                <div class="panel-body">
+                    <p>
+                        The member list isn't configured, so the Members Corner is unavailable right now. Please let the MSA board know through the <a href="http://msa.mit.edu/contact">contact form</a>.
+                    </p>
+                </div>
+            </div>
+        
+        <?php } /* $auth = 4 */ ?>
         
         <?php include 'include/footer.php'; ?>
         
